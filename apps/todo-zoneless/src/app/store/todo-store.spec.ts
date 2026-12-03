@@ -113,4 +113,49 @@ describe('TodoStore', () => {
 
     expect(store.ids()).toEqual(['2']);
   });
+
+  describe('removeCompleted', () => {
+    const MORE: Todo[] = [
+      ...TODOS,
+      { ...TODOS[0], id: '3', title: 'Adopter les signals' },
+    ];
+
+    it('supprime toutes les tâches terminées et garde les autres', () => {
+      store.setAll(MORE);
+      expect(store.doneCount()).toBe(2);
+
+      store.removeCompleted();
+      expect(store.ids()).toEqual(['1', '2', '3']);
+      http.expectOne('http://localhost:3000/todos/1').flush(null);
+      http.expectOne('http://localhost:3000/todos/3').flush(null);
+
+      expect(store.ids()).toEqual(['2']);
+      expect(store.doneCount()).toBe(0);
+      expect(store.bulkRemoval()).toEqual({ removed: 2, failed: 0 });
+    });
+
+    it('ne retire que les tâches dont la suppression a réussi', () => {
+      store.setAll(MORE);
+
+      store.removeCompleted();
+      http.expectOne('http://localhost:3000/todos/1').flush(null);
+      http
+        .expectOne('http://localhost:3000/todos/3')
+        .flush('boom', { status: 500, statusText: 'Server Error' });
+
+      expect(store.ids()).toEqual(['2', '3']);
+      expect(store.bulkRemoval()).toEqual({ removed: 1, failed: 1 });
+      expect(store.error()).toContain('500');
+    });
+
+    it('ne fait aucun appel quand aucune tâche n’est terminée', () => {
+      store.setAll([TODOS[1]]);
+
+      store.removeCompleted();
+
+      http.expectNone(() => true);
+      expect(store.ids()).toEqual(['2']);
+      expect(store.bulkRemoval()).toBeNull();
+    });
+  });
 });

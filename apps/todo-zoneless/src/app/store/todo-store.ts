@@ -15,23 +15,44 @@ import {
 } from '@ngrx/signals';
 import {
   addEntity,
+  removeEntities,
   removeEntity,
   setAllEntities,
   updateEntity,
   withEntities,
 } from '@ngrx/signals/entities';
 import { rxMethod } from '@ngrx/signals/rxjs-interop';
-import { EMPTY, concatMap, mergeMap, pipe, switchMap, tap } from 'rxjs';
+import {
+  EMPTY,
+  catchError,
+  concatMap,
+  exhaustMap,
+  forkJoin,
+  map,
+  mergeMap,
+  of,
+  pipe,
+  switchMap,
+  tap,
+} from 'rxjs';
 import { TodoApi } from '../core/todo-api';
 import { todayIso } from '../shared/dates';
 
 export type TodoStatus = 'idle' | 'loading' | 'loaded' | 'error';
+
+/** Bilan de la dernière suppression groupée (`null` tant qu'aucune n'a abouti). */
+export interface BulkRemoval {
+  removed: number;
+  failed: number;
+}
 
 interface TodoState {
   filter: TodoFilter;
   search: string;
   status: TodoStatus;
   error: string | null;
+  bulkRemoval: BulkRemoval | null;
+  bulkRemoving: boolean;
 }
 
 const initialState: TodoState = {
@@ -39,6 +60,8 @@ const initialState: TodoState = {
   search: '',
   status: 'idle',
   error: null,
+  bulkRemoval: null,
+  bulkRemoving: false,
 };
 
 /**
@@ -49,7 +72,7 @@ export const TodoStore = signalStore(
   { providedIn: 'root' },
   withEntities<Todo>(),
   withState(initialState),
-  withComputed(({ entities, filter, search }) => {
+  withComputed(({ entities, filter, search, bulkRemoving }) => {
     const filtered = computed(() => {
       const term = search().trim().toLowerCase();
       return entities().filter((todo) => {
@@ -79,7 +102,12 @@ export const TodoStore = signalStore(
       };
     });
 
-    return { filtered, stats };
+    const doneCount = computed(() => stats().done);
+
+    /** Rien à supprimer, ou suppression groupée déjà en cours. */
+    const canRemoveCompleted = computed(() => doneCount() > 0 && !bulkRemoving());
+
+    return { filtered, stats, doneCount, canRemoveCompleted };
   }),
   withMethods((store, api = inject(TodoApi)) => ({
     setFilter(filter: TodoFilter): void {
@@ -175,6 +203,53 @@ export const TodoStore = signalStore(
             }),
           ),
         ),
+      ),
+    ),
+
+    /** Efface le bilan de la dernière suppression groupée. */
+    clearBulkRemoval(): void {
+      patchState(store, { bulkRemoval: null });
+    },
+
+    /**
+     * Supprime toutes les tâches terminées. L'API (json-server) n'a pas de
+     * suppression groupée : un DELETE par tâche, et seules celles que l'API a
+     * confirmées quittent le store. Le bilan est publié dans `bulkRemoval`.
+     */
+    removeCompleted: rxMethod<void>(
+      pipe(
+        exhaustMap(() => {
+          const ids = store
+            .entities()
+            .filter((todo) => todo.done)
+            .map((todo) => todo.id);
+          if (!ids.length) return EMPTY;
+          patchState(store, { bulkRemoval: null, bulkRemoving: true });
+          return forkJoin(
+            ids.map((id) =>
+              api.remove(id).pipe(
+                map(() => ({ id, error: null as string | null })),
+                catchError((e: Error) => of({ id, error: e.message })),
+              ),
+            ),
+          ).pipe(
+            tap((results) => {
+              const removed = results
+                .filter((r) => r.error === null)
+                .map((r) => r.id);
+              const firstError =
+                results.find((r) => r.error !== null)?.error ?? null;
+              patchState(store, removeEntities(removed), {
+                bulkRemoving: false,
+                bulkRemoval: {
+                  removed: removed.length,
+                  failed: results.length - removed.length,
+                },
+                ...(firstError === null ? {} : { error: firstError }),
+              });
+            }),
+          );
+        }),
       ),
     ),
   })),

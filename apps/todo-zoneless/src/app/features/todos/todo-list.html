@@ -25,7 +25,38 @@
   }
   <a class="btn btn-primary" routerLink="new">Nouvelle tâche</a>
   <button class="btn" type="button" (click)="reload()">Recharger</button>
+  <!-- `aria-disabled` plutôt que `disabled` : le bouton reste focusable, le focus
+       ne se perd donc pas quand la suppression vide la liste des terminées. -->
+  <button
+    #clearDoneButton
+    class="btn btn-danger"
+    type="button"
+    aria-haspopup="dialog"
+    [attr.aria-disabled]="!store.canRemoveCompleted()"
+    (click)="askClearDone()"
+  >
+    Supprimer les terminées
+  </button>
 </div>
+
+<p class="bulk-status" role="status">{{ bulkStatus() }}</p>
+
+<dialog
+  #confirmDialog
+  class="confirm-dialog"
+  aria-labelledby="clear-done-title"
+  aria-describedby="clear-done-text"
+  (close)="onConfirmClosed()"
+>
+  <form method="dialog">
+    <h2 id="clear-done-title">Supprimer les tâches terminées ?</h2>
+    <p id="clear-done-text">{{ confirmText() }}</p>
+    <div class="actions">
+      <button class="btn" value="cancel" autofocus>Annuler</button>
+      <button class="btn btn-danger" value="confirm">Supprimer</button>
+    </div>
+  </form>
+</dialog>
 
 @switch (store.status()) {
   @case ('loading') {
